@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Session 14: ElastiCache for Valkey shared by Product Service (product read cache)
+  and Design Service (AI assistant rate limiting). Node-based, cluster mode disabled,
+  one cache.t4g.micro node by default. Created after RDS and before the application
+  stacks; the application stacks add the only ingress rules (6379 from their task
+  security groups), so nothing else in the VPC can reach it.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: The subnets the ECS tasks run in (nodes get no public IP)
+  NodeType:
+    Type: String
+    Default: cache.t4g.micro
+    Description: Smallest node type; enough for a few MB of cache and counters
+  EngineVersion:
+    Type: String
+    Default: '8.2'
+  ReplicaCount:
+    Type: String
+    Default: '0'
+    AllowedValues: ['0', '1']
+    Description: '1 adds a replica with Multi-AZ automatic failover (used only for the failover test)'
+
+Conditions:
+  HasReplica: !Equals [!Ref ReplicaCount, '1']
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Valkey cache - 6379 only from the Product and Design Service task groups (rules live in those stacks)
+      VpcId: !Ref VpcId
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-valkey'}]
+
+  SubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: Same subnets as the ECS tasks
+      SubnetIds: !Ref SubnetIds
+
+  ReplicationGroup:
+    Type: AWS::ElastiCache::ReplicationGroup
+    Properties:
+      ReplicationGroupId: govalley-cache
+      ReplicationGroupDescription: Govalley product cache and AI assistant rate limits
+      Engine: valkey
+      EngineVersion: !Ref EngineVersion
+      CacheNodeType: !Ref NodeType
+      # Cluster mode disabled: one shard; NumCacheClusters = primary (+ replica).
+      NumCacheClusters: !If [HasReplica, 2, 1]
+      AutomaticFailoverEnabled: !If [HasReplica, true, false]
+      MultiAZEnabled: !If [HasReplica, true, false]
+      CacheSubnetGroupName: !Ref SubnetGroup
+      SecurityGroupIds: [!Ref SecurityGroup]
+      Port: 6379
+      # TLS in transit (clients use rediss://) and encryption at rest; no extra cost.
+      TransitEncryptionEnabled: true
+      AtRestEncryptionEnabled: true
+      # Cache and rate-limit counters only: nothing worth a snapshot.
+      SnapshotRetentionLimit: 0
+
+Outputs:
+  PrimaryEndpoint: {Value: !GetAtt ReplicationGroup.PrimaryEndPoint.Address}
+  Port: {Value: !GetAtt ReplicationGroup.PrimaryEndPoint.Port}
+  RedisUrl:
+    Description: Value for the RedisUrl parameter of the application stacks
+    Value: !Sub 'rediss://${ReplicationGroup.PrimaryEndPoint.Address}:${ReplicationGroup.PrimaryEndPoint.Port}/0'
+  SecurityGroupId:
+    Description: Value for the RedisSecurityGroupId parameter of the application stacks
+    Value: !Ref SecurityGroup
