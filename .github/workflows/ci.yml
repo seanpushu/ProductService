@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   test:
-    name: Tests (SQLite + PostgreSQL 16)
+    name: Tests (SQLite + PostgreSQL 16 + Valkey 8)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -27,9 +27,17 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d products_test"
           --health-interval 5s --health-timeout 3s --health-retries 20
+      # Same engine as production ElastiCache (Valkey); tests use their own key prefix.
+      redis:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       # Throwaway CI database; conftest.py refuses anything not ending in _test.
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/products_test
+      TEST_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,6 +54,10 @@ jobs:
         run: |
           python -m pytest tests/test_postgres_integration.py -q -rs | tee pg.txt
           if grep -q "skipped" pg.txt; then echo "PostgreSQL tests skipped"; exit 1; fi
+      - name: Fail if Redis cache tests were skipped
+        run: |
+          python -m pytest tests/test_cache.py -q -rs | tee redis.txt
+          if grep -q "skipped" redis.txt; then echo "Redis cache tests skipped"; exit 1; fi
 
   docker:
     name: Docker build + smoke test
@@ -60,12 +72,18 @@ jobs:
           docker network create ci
           docker run -d --name db --network ci -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=products postgres:16
           for i in $(seq 1 30); do docker exec db pg_isready -U postgres -d products && break; sleep 2; done
+          docker run -d --name redis --network ci valkey/valkey:8-alpine
           docker run -d --name api --network ci -p 8080:8080 \
-            -e DATABASE_URL=postgresql+psycopg://postgres:postgres@db:5432/products productservice:ci
+            -e DATABASE_URL=postgresql+psycopg://postgres:postgres@db:5432/products \
+            -e REDIS_URL=redis://redis:6379/0 -e PRODUCT_CACHE_ENABLED=true productservice:ci
           for i in $(seq 1 30); do curl -fsS http://localhost:8080/health && break; sleep 2; done
           curl -fsS http://localhost:8080/health
           curl -fsS http://localhost:8080/products | grep -q '"items"'
           curl -fsS http://localhost:8080/version | grep -q '${{ github.sha }}'
+          # Second read of the same page is served by the cache.
+          curl -fsS -o /dev/null -D h1.txt http://localhost:8080/products?limit=7
+          curl -fsS -o /dev/null -D h2.txt http://localhost:8080/products?limit=7
+          grep -i '^x-cache: MISS' h1.txt && grep -i '^x-cache: HIT' h2.txt
       - if: failure()
         run: docker logs api || true
 

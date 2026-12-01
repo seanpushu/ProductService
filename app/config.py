@@ -21,5 +21,5 @@ CORS_ALLOW_ORIGINS: list[str] = _split_csv(
 
 # Release version: this line is the single source of truth. GIT_SHA is set by
 # the Docker build from the commit being deployed.
-APP_VERSION: str = "0.2.1"
+APP_VERSION: str = "0.3.0"
 GIT_SHA: str = os.getenv("GIT_SHA", "local")

@@ -47,6 +47,23 @@ Parameters:
     Default: 1
     MinValue: 0
     MaxValue: 2
+  # Session 14: Redis (ElastiCache Valkey, stack redis-cache). Empty values = no cache.
+  RedisUrl:
+    Type: String
+    Default: ''
+    Description: rediss:// URL of the cache primary endpoint (output RedisUrl of the redis-cache stack)
+  RedisSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: Security group of the redis-cache stack; this stack adds one 6379 ingress rule from its tasks
+  ProductCacheEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Switch for the product read cache (before/after comparison and rollback)
+
+Conditions:
+  HasRedisSecurityGroup: !Not [!Equals [!Ref RedisSecurityGroupId, '']]
 
 Resources:
   AlbSecurityGroup:
@@ -78,6 +95,18 @@ Resources:
       SourceSecurityGroupId: !Ref TaskSecurityGroup
       Description: !Sub 'PostgreSQL from ${AWS::StackName} tasks'
 
+  # Only the Product Service and Design Service task security groups may reach Redis.
+  RedisIngressFromTasks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasRedisSecurityGroup
+    Properties:
+      GroupId: !Ref RedisSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 6379
+      ToPort: 6379
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+      Description: !Sub 'Redis from ${AWS::StackName} tasks'
+
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -86,6 +115,10 @@ Resources:
       Scheme: internet-facing
       Subnets: !Ref SubnetIds
       SecurityGroups: [!Ref AlbSecurityGroup]
+      # Shared ALB: Design Service image generation and the agent's SSE stream can stay
+      # quiet for longer than the 60 s default.  (Already live; kept in sync with the stack.)
+      LoadBalancerAttributes:
+        - {Key: idle_timeout.timeout_seconds, Value: '300'}
 
   TargetGroup:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -168,6 +201,8 @@ Resources:
           Environment:
             - {Name: CORS_ALLOW_ORIGINS, Value: !Ref CorsAllowOrigins}
             - {Name: GIT_SHA, Value: !Ref GitSha}
+            - {Name: REDIS_URL, Value: !Ref RedisUrl}
+            - {Name: PRODUCT_CACHE_ENABLED, Value: !Ref ProductCacheEnabled}
           Secrets:
             - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
           LogConfiguration:
@@ -221,3 +256,5 @@ Outputs:
   # Consumed by the User Service stack (path rules on the shared ALB).
   HttpsListenerArn: {Value: !Ref HttpsListener}
   AlbSecurityGroupId: {Value: !Ref AlbSecurityGroup}
+  # Session 14: lets other tooling find this service's task security group.
+  TaskSecurityGroupId: {Value: !Ref TaskSecurityGroup}
