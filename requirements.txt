@@ -3,3 +3,5 @@ uvicorn[standard]==0.34.0
 sqlalchemy==2.0.36
 psycopg[binary]==3.2.3
 redis==5.2.1
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2

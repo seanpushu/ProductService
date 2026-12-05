@@ -2,11 +2,16 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app import models  # noqa: F401  (registers the Product model on Base)
+from app.auth import KeysUnavailable, TokenInvalid
 from app.cache import ProductCache, get_cache
+from app.cart.router import CartError
+from app.cart.router import router as cart_router
+from app.cart.store import CartUnavailable
 from app.config import APP_VERSION, CORS_ALLOW_ORIGINS, GIT_SHA
 from app.db import Base, engine
 from app.routers import products
@@ -27,18 +32,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# The public catalog only needs credential-free GET requests from the browser.
+# The catalog is public; the cart sends a bearer token in the Authorization header.
+# No cookies are involved, so credentials stay off.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGINS,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type"],
-    expose_headers=["X-Cache"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
+    expose_headers=["X-Cache", "Retry-After"],
     max_age=600,
 )
 
 app.include_router(products.router)
+app.include_router(cart_router)
+
+
+def _error(status_code: int, code: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"code": code, "message": message}, headers=headers)
+
+
+@app.exception_handler(CartError)
+async def cart_error_handler(_: Request, exc: CartError) -> JSONResponse:
+    return _error(exc.status_code, exc.code, exc.message, exc.headers)
+
+
+@app.exception_handler(TokenInvalid)
+async def token_error_handler(_: Request, exc: TokenInvalid) -> JSONResponse:
+    return _error(401, "UNAUTHENTICATED", "A valid access token is required.", {"WWW-Authenticate": "Bearer"})
+
+
+@app.exception_handler(KeysUnavailable)
+async def keys_error_handler(_: Request, exc: KeysUnavailable) -> JSONResponse:
+    return _error(503, "AUTH_UNAVAILABLE", "Sign-in cannot be verified right now.", {"Retry-After": "5"})
+
+
+@app.exception_handler(CartUnavailable)
+async def cart_unavailable_handler(_: Request, exc: CartUnavailable) -> JSONResponse:
+    # The cart lives only in Redis, so unlike the product cache there is nothing to fall back to.
+    return _error(503, "CART_UNAVAILABLE", "The cart is temporarily unavailable. Please try again.", {"Retry-After": "5"})
 
 
 @app.get("/", tags=["meta"])

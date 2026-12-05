@@ -58,6 +58,10 @@ jobs:
         run: |
           python -m pytest tests/test_cache.py -q -rs | tee redis.txt
           if grep -q "skipped" redis.txt; then echo "Redis cache tests skipped"; exit 1; fi
+      - name: Fail if Redis cart tests were skipped
+        run: |
+          python -m pytest tests/test_cart_api.py tests/test_cart_concurrency.py -q -rs -s | tee cart.txt
+          if grep -q "skipped" cart.txt; then echo "Redis cart tests skipped"; exit 1; fi
 
   docker:
     name: Docker build + smoke test
@@ -84,6 +88,8 @@ jobs:
           curl -fsS -o /dev/null -D h1.txt http://localhost:8080/products?limit=7
           curl -fsS -o /dev/null -D h2.txt http://localhost:8080/products?limit=7
           grep -i '^x-cache: MISS' h1.txt && grep -i '^x-cache: HIT' h2.txt
+          # The cart needs a signed-in user: no token -> 401, never a 500.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/cart)" = "401"
       - if: failure()
         run: docker logs api || true
 
