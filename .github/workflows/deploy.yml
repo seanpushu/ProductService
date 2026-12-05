@@ -125,6 +125,8 @@ jobs:
           [ "$SHA" = "$GITHUB_SHA" ] || { echo "Public API is not serving this commit"; exit 1; }
           curl -fsS "$API_URL/health"; echo
           curl -fsS "$API_URL/products?limit=5" | python3 -c "import sys,json;d=json.load(sys.stdin);print('products total =',d['total'],'first page =',len(d['items']))"
+          CART=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/cart"); echo "GET /cart without a token -> $CART"
+          [ "$CART" = "401" ] || { echo "Cart route is not deployed or not protected"; exit 1; }
           echo "Deployed commit $GITHUB_SHA to $API_URL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show recent stack events on failure

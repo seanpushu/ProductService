@@ -61,6 +61,21 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Switch for the product read cache (before/after comparison and rollback)
+  # Session 15: shopping cart in Redis.  The cart verifies Cognito access tokens (same user
+  # pool and app client as UserService/DesignService).  Empty values = cart answers 503.
+  CognitoUserPoolId:
+    Type: String
+    Default: ''
+    Description: Cognito user pool id, e.g. us-east-1_XXXXXXXXX (not a secret)
+  CognitoAppClientId:
+    Type: String
+    Default: ''
+    Description: Cognito app client id the access tokens are issued for (not a secret)
+  CartTtlSeconds:
+    Type: Number
+    Default: 604800
+    MinValue: 60
+    Description: A cart untouched for this long expires (7 days); every cart request refreshes it
 
 Conditions:
   HasRedisSecurityGroup: !Not [!Equals [!Ref RedisSecurityGroupId, '']]
@@ -203,6 +218,11 @@ Resources:
             - {Name: GIT_SHA, Value: !Ref GitSha}
             - {Name: REDIS_URL, Value: !Ref RedisUrl}
             - {Name: PRODUCT_CACHE_ENABLED, Value: !Ref ProductCacheEnabled}
+            - {Name: COGNITO_USER_POOL_ID, Value: !Ref CognitoUserPoolId}
+            - {Name: COGNITO_APP_CLIENT_ID, Value: !Ref CognitoAppClientId}
+            - {Name: CART_TTL_SECONDS, Value: !Ref CartTtlSeconds}
+            # Design ownership is checked through DesignService's public API on the same domain.
+            - {Name: DESIGN_API_BASE_URL, Value: !Sub 'https://${DomainName}'}
           Secrets:
             - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
           LogConfiguration:
