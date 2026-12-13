@@ -8,6 +8,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 # Simulated checkout workflows run as a one-off ECS task from this image (docs/ORDERS.md).
 COPY scripts/simulate_checkouts.py ./scripts/simulate_checkouts.py
+# Load-test catalog seeding (run as a one-off task; refuses databases not ending in _loadtest).
+COPY scripts/loadtest_seed.py ./scripts/loadtest_seed.py
+COPY loadtest/loadgen.py ./loadtest/loadgen.py
 
 # Commit SHA exposed by GET /version. The version number itself lives only in app/config.py.
 ARG GIT_SHA=local
