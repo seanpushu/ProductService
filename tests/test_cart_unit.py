@@ -164,3 +164,31 @@ def test_cors_preflight_allows_bearer_patch(client):
     assert "PATCH" in r.headers["access-control-allow-methods"]
     assert "authorization" in r.headers["access-control-allow-headers"].lower()
     assert "access-control-allow-credentials" not in r.headers
+
+
+def test_cart_backend_switch(monkeypatch):
+    """CART_BACKEND=postgres serves the relational baseline; anything else the Redis store (SDE-02)."""
+    import app.cart.store as store_module
+
+    for backend, expected in (("postgres", store_module.PostgresCartStore), ("redis", store_module.CartStore), ("", store_module.CartStore)):
+        monkeypatch.setattr(store_module, "_store", None)
+        monkeypatch.setenv("CART_BACKEND", backend)
+        assert type(store_module.get_cart_store()) is expected
+    monkeypatch.setattr(store_module, "_store", None)
+
+
+def test_loadtest_app_refuses_a_real_database(monkeypatch):
+    import importlib
+    import sys
+
+    import pytest
+
+    sys.modules.pop("scripts.loadtest_app", None)
+    monkeypatch.delenv("LOADTEST_MODE", raising=False)
+    with pytest.raises(RuntimeError):
+        importlib.import_module("scripts.loadtest_app")
+    monkeypatch.setenv("LOADTEST_MODE", "1")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@host:5432/productservice")
+    sys.modules.pop("scripts.loadtest_app", None)
+    with pytest.raises(RuntimeError):
+        importlib.import_module("scripts.loadtest_app")

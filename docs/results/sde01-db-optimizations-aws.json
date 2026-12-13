@@ -1,0 +1,11 @@
+{"measured_at": "2026-12-13T16:22Z-16:31Z", "environment": "AWS us-east-1: ECS Fargate task (2 vCPU) with two API containers (1 uvicorn worker each) + load generator on localhost; RDS PostgreSQL 18.3 db.t3.micro; 50,000 products (20% ACTIVE) in products_loadtest; product cache disabled",
+ "workload": "closed loop, 50 virtual users, 15 s ramp + 90 s measured, 70% list (limit 20, first 5 pages) / 30% detail",
+ "variants": {"baseline": "list indexes dropped, pool 5+10", "optimized": "ix_products_status_created_at + ix_products_created_at, pool 10+20 with pre-ping"},
+ "runs": [
+  {"label": "baseline-1", "rps": 130.7, "p50_ms": 393.9, "p95_ms": 562.18, "p99_ms": 680.94, "errors": 0},
+  {"label": "optimized-1", "rps": 303.9, "p50_ms": 153.06, "p95_ms": 270.05, "p99_ms": 349.18, "errors": 0},
+  {"label": "baseline-2", "rps": 129.9, "p50_ms": 394.72, "p95_ms": 576.17, "p99_ms": 742.53, "errors": 0},
+  {"label": "optimized-2", "rps": 313.7, "p50_ms": 148.19, "p95_ms": 252.88, "p99_ms": 341.13, "errors": 0}],
+ "p95_mean_ms": {"baseline": 569.2, "optimized": 261.5}, "p95_reduction_pct": 54.1, "throughput_change_pct": 137.0,
+ "explain_analyze": {"list_query_ms": {"baseline": 7.196, "optimized": 0.093, "plan": "Seq Scan + top-N heapsort -> Index Scan using ix_products_status_created_at"},
+                     "count_query_ms": {"baseline": 6.463, "optimized": 3.382, "plan": "Seq Scan -> Index Only Scan"}}}

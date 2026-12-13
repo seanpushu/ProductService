@@ -131,3 +131,22 @@ the order) and the stack generates the webhook signing secret. The webhook verif
 `t=…,v1=HMAC-SHA256` signature either way. To use Stripe test mode, store the test secret key
 and Stripe's webhook secret in Secrets Manager and pass `StripeSecretKeyArn` and
 `StripeWebhookSecretArn`.
+
+
+## Results on AWS (2026-12-13)
+
+1,000 fault-injected checkouts through the real app and RDS PostgreSQL, with the **Amazon SQS queues of
+the deployed stack** (redrive to DLQ after 3 receives), workers in the simulation process:
+`docs/results/orders-sim-aws-sqs-1000.json`.
+
+| Metric | Value |
+|---|---|
+| Paid orders processed successfully | **913 / 919 = 99.35 %** |
+| Processable paid orders processed (excluding 6 permanent provider rejections) | 913 / 913 = 100 % |
+| Lost paid orders / duplicate print orders / duplicate e-mails / unrecorded payments | 0 / 0 / 0 / 0 |
+| Needed recovery (queue redelivery, provider retry, reconcile) | 54.9 % of paid orders |
+| Paid -> print provider p95 | 57.9 s (compressed timeline: 20-60 s async payments, 8 s visibility) |
+
+The 6 permanently rejected orders ended in the payment-success DLQ (20 messages: first delivery plus the
+capped reconcile re-announcements) and were flagged `needs_attention`; the DLQ was inspected and purged
+after the run.
