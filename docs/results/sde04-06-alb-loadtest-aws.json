@@ -1,0 +1,13 @@
+{"measured_at": "2026-12-13", "target": "https://api.shupu.me (ALB -> ECS Fargate productservice-api, Redis product cache on, RDS db.t3.micro)",
+ "load_generator": "separate Fargate task (2 vCPU) in us-east-1, closed loop, HTTPS keep-alive, 10 s ramp + 60 s measured per step, 70% list / 30% detail",
+ "phase_A": {"config": "0.25 vCPU / 512 MB, 1 uvicorn worker, 1 task (production default)", "window_utc": "16:33-16:41",
+   "steps": [{"vus": 5, "rps": 128.6, "p95_ms": 89.39}, {"vus": 10, "rps": 135.2, "p95_ms": 100.55}, {"vus": 20, "rps": 141.3, "p95_ms": 199.06},
+             {"vus": 40, "rps": 128.7, "p95_ms": 501.65}, {"vus": 80, "rps": 135.0, "p95_ms": 804.75}],
+   "cloudwatch": {"ecs_cpu_max_pct": [99.98, 99.85, 99.77, 99.91, 99.8, 99.71, 99.83, 99.91], "rds_cpu_max_pct": [3.8, 3.7, 4.4, 4.5, 4.7, 4.6, 3.8, 4.7], "alb_5xx": 0}},
+ "phase_B": {"config": "0.5 vCPU / 1 GB, 2 uvicorn workers, 1 task", "window_utc": "16:48-16:56",
+   "steps": [{"vus": 5, "rps": 241.2, "p95_ms": 75.55}, {"vus": 10, "rps": 254.2, "p95_ms": 84.46}, {"vus": 20, "rps": 267.2, "p95_ms": 106.58},
+             {"vus": 40, "rps": 273.2, "p95_ms": 206.7}, {"vus": 80, "rps": 265.0, "p95_ms": 482.03}],
+   "cloudwatch": {"ecs_cpu_max_pct": [98.8, 98.7, 98.9, 99.3, 99.0, 99.4, 99.6, 99.6], "rds_cpu_max_pct": [4.0, 3.9, 4.7, 3.8, 4.6, 3.9, 4.0, 4.5], "alb_5xx": 0}},
+ "bottleneck": "API container CPU: ECS CPU at ~100% in every step while RDS stayed at ~4% (reads served from Redis); p50 9.7 ms but p95 89 ms at 5 users is the CPU-quota throttling pattern of a 0.25 vCPU task",
+ "saturation_throughput_rps": {"A": 141.3, "B": 273.2}, "throughput_change_pct": 93.3,
+ "after_test": "production reverted to 0.25 vCPU / 1 worker (cost); B is the measured headroom configuration"}
