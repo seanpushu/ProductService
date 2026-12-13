@@ -141,6 +141,7 @@ Conditions:
   HasStripeKey: !And [!Condition OrdersOn, !Not [!Equals [!Ref StripeSecretKeyArn, '']]]
   GenerateWebhookSecret: !And [!Condition OrdersOn, !Equals [!Ref StripeWebhookSecretArn, '']]
   HasAlarmTopic: !Not [!Equals [!Ref AlarmTopicArn, '']]
+  HasRds: !Not [!Equals [!Ref RdsInstanceId, '']]
 
 Resources:
   AlbSecurityGroup:
@@ -621,59 +622,61 @@ Resources:
     Type: AWS::CloudWatch::Dashboard
     Properties:
       DashboardName: !Sub '${AWS::StackName}-overview'
-      DashboardBody: !Sub |
-        {"widgets": [
-          {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6, "properties": {
-            "title": "API latency - ALB target response time (s)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
-            "metrics": [
-              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p50", "label": "p50"}],
-              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p95", "label": "p95"}],
-              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p99", "label": "p99"}]]}},
-          {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6, "properties": {
-            "title": "Throughput and errors (per minute)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
-            "metrics": [
-              ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "requests"}],
-              ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "target 5xx"}],
-              ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "ALB 5xx"}]]}},
-          {"type": "metric", "x": 0, "y": 6, "width": 8, "height": 6, "properties": {
-            "title": "API tasks - CPU and memory (%)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
-            "metrics": [
-              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Maximum", "label": "CPU max"}],
-              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "CPU avg"}],
-              ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "memory avg"}]]}},
-          {"type": "metric", "x": 8, "y": 6, "width": 8, "height": 6, "properties": {
-            "title": "Database - RDS", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Average",
-            "metrics": [
-              ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "CPU %"}],
-              ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "connections", "yAxis": "right"}],
-              ["AWS/RDS", "ReadLatency", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "read latency (s)", "yAxis": "right"}],
-              ["AWS/RDS", "WriteLatency", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "write latency (s)", "yAxis": "right"}]]}},
-          {"type": "metric", "x": 16, "y": 6, "width": 8, "height": 6, "properties": {
-            "title": "Healthy API targets", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Minimum",
-            "metrics": [
-              ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${TargetGroup.TargetGroupFullName}", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}"]]}},
-          {"type": "metric", "x": 0, "y": 12, "width": 8, "height": 6, "properties": {
-            "title": "Order queues - backlog and age", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Maximum",
-            "metrics": [
-              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment-success visible"}],
-              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification", {"label": "notification visible"}],
-              ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${AWS::StackName}-payment-success", {"label": "oldest payment (s)", "yAxis": "right"}]]}},
-          {"type": "metric", "x": 8, "y": 12, "width": 8, "height": 6, "properties": {
-            "title": "Order queues - sent / processed / dead-lettered", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
-            "metrics": [
-              ["AWS/SQS", "NumberOfMessagesSent", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment sent"}],
-              ["AWS/SQS", "NumberOfMessagesDeleted", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment processed"}],
-              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success-dlq", {"stat": "Maximum", "label": "payment DLQ"}],
-              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification-dlq", {"stat": "Maximum", "label": "notification DLQ"}]]}},
-          {"type": "metric", "x": 16, "y": 12, "width": 8, "height": 6, "properties": {
-            "title": "Workers - outcomes (EMF) and CPU", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
-            "metrics": [
-              ["Govalley/Orders", "Outcome_sent", "Role", "fulfillment", {"label": "sent to provider"}],
-              ["Govalley/Orders", "Outcome_duplicate", "Role", "fulfillment", {"label": "duplicates absorbed"}],
-              ["Govalley/Orders", "Outcome_failed", "Role", "fulfillment", {"label": "failed (will retry)"}],
-              ["Govalley/Orders", "Outcome_sent", "Role", "notification", {"label": "e-mails"}],
-              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "productservice-orders-worker", {"stat": "Maximum", "label": "worker CPU %", "yAxis": "right"}]]}}
-        ]}
+      DashboardBody: !Sub
+        - |
+          {"widgets": [
+            {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "API latency - ALB target response time (s)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [
+                ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p50", "label": "p50"}],
+                ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p95", "label": "p95"}],
+                ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p99", "label": "p99"}]]}},
+            {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "Throughput and errors (per minute)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+              "metrics": [
+                ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "requests"}],
+                ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "target 5xx"}],
+                ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "ALB 5xx"}]]}},
+            {"type": "metric", "x": 0, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "API tasks - CPU and memory (%)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [
+                ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Maximum", "label": "CPU max"}],
+                ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "CPU avg"}],
+                ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "memory avg"}]]}},
+            {"type": "metric", "x": 8, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "Database - RDS", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Average",
+              "metrics": [
+                ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "${RdsId}", {"label": "CPU %"}],
+                ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", "${RdsId}", {"label": "connections", "yAxis": "right"}],
+                ["AWS/RDS", "ReadLatency", "DBInstanceIdentifier", "${RdsId}", {"label": "read latency (s)", "yAxis": "right"}],
+                ["AWS/RDS", "WriteLatency", "DBInstanceIdentifier", "${RdsId}", {"label": "write latency (s)", "yAxis": "right"}]]}},
+            {"type": "metric", "x": 16, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "Healthy API targets", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Minimum",
+              "metrics": [
+                ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${TargetGroup.TargetGroupFullName}", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}"]]}},
+            {"type": "metric", "x": 0, "y": 12, "width": 8, "height": 6, "properties": {
+              "title": "Order queues - backlog and age", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Maximum",
+              "metrics": [
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment-success visible"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification", {"label": "notification visible"}],
+                ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${AWS::StackName}-payment-success", {"label": "oldest payment (s)", "yAxis": "right"}]]}},
+            {"type": "metric", "x": 8, "y": 12, "width": 8, "height": 6, "properties": {
+              "title": "Order queues - sent / processed / dead-lettered", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+              "metrics": [
+                ["AWS/SQS", "NumberOfMessagesSent", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment sent"}],
+                ["AWS/SQS", "NumberOfMessagesDeleted", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment processed"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success-dlq", {"stat": "Maximum", "label": "payment DLQ"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification-dlq", {"stat": "Maximum", "label": "notification DLQ"}]]}},
+            {"type": "metric", "x": 16, "y": 12, "width": 8, "height": 6, "properties": {
+              "title": "Workers - outcomes (EMF) and CPU", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+              "metrics": [
+                ["Govalley/Orders", "Outcome_sent", "Role", "fulfillment", {"label": "sent to provider"}],
+                ["Govalley/Orders", "Outcome_duplicate", "Role", "fulfillment", {"label": "duplicates absorbed"}],
+                ["Govalley/Orders", "Outcome_failed", "Role", "fulfillment", {"label": "failed (will retry)"}],
+                ["Govalley/Orders", "Outcome_sent", "Role", "notification", {"label": "e-mails"}],
+                ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "productservice-orders-worker", {"stat": "Maximum", "label": "worker CPU %", "yAxis": "right"}]]}}
+          ]}
+        - RdsId: !If [HasRds, !Ref RdsInstanceId, not-configured]
 
   DnsRecord:
     Type: AWS::Route53::RecordSet
