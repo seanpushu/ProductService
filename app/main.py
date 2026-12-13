@@ -14,7 +14,7 @@ from app.cart.router import CartError
 from app.cart.router import router as cart_router
 from app.cart.store import CartUnavailable
 from app.config import APP_VERSION, CORS_ALLOW_ORIGINS, GIT_SHA
-from app.db import Base, engine
+from app.db import Base, engine, ensure_indexes
 from app.orders.router import router as orders_router
 from app.orders.service import OrderError
 from app.routers import products
@@ -25,6 +25,7 @@ async def lifespan(_: FastAPI):
     # Create tables that do not exist yet. Good enough for this assignment;
     # a production service would use Alembic migrations instead.
     Base.metadata.create_all(bind=engine)
+    ensure_indexes()
     yield
 
 
