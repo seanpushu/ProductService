@@ -45,11 +45,19 @@ class Client:
         self.conn = cls(self.host, self.port, timeout=self.timeout)
 
     def get(self, path: str) -> tuple[int, bytes]:
+        return self.request("GET", path)
+
+    def request(self, method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, bytes]:
+        sent = {"Accept": "application/json", "User-Agent": "govalley-loadgen", **(headers or {})}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode()
+            sent["Content-Type"] = "application/json"
         for attempt in (1, 2):  # one reconnect if the server closed an idle keep-alive connection
             if self.conn is None:
                 self._connect()
             try:
-                self.conn.request("GET", path, headers={"Accept": "application/json", "User-Agent": "govalley-loadgen"})
+                self.conn.request(method, path, body=payload, headers=sent)
                 response = self.conn.getresponse()
                 return response.status, response.read()
             except (http.client.HTTPException, OSError):
@@ -58,6 +66,33 @@ class Client:
                 if attempt == 2:
                     raise
         raise RuntimeError("unreachable")
+
+
+KINDS = ("list", "detail", "cart_add", "cart_get", "cart_update", "cart")
+CART_KINDS = ("cart_add", "cart_get", "cart_update")
+
+
+def shop_step(rng: random.Random, picks: list[str], quantities: dict[str, int]):
+    """One request of a shopper: 35 % list, 25 % detail, 15 % add, 15 % view cart, 10 % change a quantity.
+
+    Quantities are tracked client-side so the run never hits the per-line limit (no 409s)."""
+    r = rng.random()
+    if r < 0.35:
+        return "list", "GET", f"/products?limit=20&offset={rng.randrange(5) * 20}", None
+    if r < 0.60:
+        return "detail", "GET", f"/products/{rng.choice(picks)}", None
+    if r < 0.75 or not quantities:
+        product = rng.choice(picks)
+        if quantities.get(product, 0) >= 8:
+            quantities[product] = 1
+            return "cart_update", "PATCH", f"/cart/items/{product}", {"quantity": 1}
+        quantities[product] = quantities.get(product, 0) + 1
+        return "cart_add", "POST", "/cart/items", {"product_id": product, "quantity": 1}
+    if r < 0.90:
+        return "cart_get", "GET", "/cart", None
+    product = rng.choice(sorted(quantities))
+    quantities[product] = rng.randint(1, 3)
+    return "cart_update", "PATCH", f"/cart/items/{product}", {"quantity": quantities[product]}
 
 
 def main() -> int:
@@ -69,6 +104,8 @@ def main() -> int:
     p.add_argument("--list-share", type=float, default=0.7)
     p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--label", default="")
+    p.add_argument("--mix", choices=("browse", "shop"), default="browse",
+                   help="browse: list/detail only; shop: also cart add/view/update as signed-in users (needs scripts.loadtest_app)")
     args = p.parse_args()
 
     status, body = Client(args.base_url, args.timeout).get("/products?limit=100")
@@ -77,27 +114,34 @@ def main() -> int:
     measure_from = t0 + args.ramp
     stop_at = measure_from + args.duration
     lock = threading.Lock()
-    results = {"latency": [], "list": [], "detail": [], "errors": 0, "statuses": {}, "requests": 0}
+    results = {"latency": [], "errors": 0, "statuses": {}, "requests": 0, "all": 0, **{k: [] for k in KINDS}}
 
     def user(index: int) -> None:
         rng = random.Random(index)
         time.sleep(args.ramp * index / max(1, args.vus))  # linear ramp-up
         client = Client(args.base_url, args.timeout)
-        local = {"latency": [], "list": [], "detail": [], "errors": 0, "statuses": {}, "requests": 0}
+        local = {"latency": [], "errors": 0, "statuses": {}, "requests": 0, "all": 0, **{k: [] for k in KINDS}}
+        headers = {"X-Loadtest-User": f"lt-{args.label or 'run'}-{index}"} if args.mix == "shop" else None
+        picks = [rng.choice(ids) for _ in range(5)] if ids else []  # this shopper's five products
+        quantities: dict[str, int] = {}
         while True:
             now = time.monotonic()
             if now >= stop_at:
                 break
-            if rng.random() < args.list_share or not ids:
+            method, body = "GET", None
+            if args.mix == "shop" and ids:
+                kind, method, path, body = shop_step(rng, picks, quantities)
+            elif rng.random() < args.list_share or not ids:
                 kind, path = "list", f"/products?limit=20&offset={rng.randrange(5) * 20}"
             else:
                 kind, path = "detail", f"/products/{rng.choice(ids)}"
             started = time.perf_counter()
             try:
-                code, _ = client.get(path)
+                code, _ = client.request(method, path, body=body, headers=headers)
             except Exception:  # noqa: BLE001 - counted as an error
                 code = 0
             elapsed = (time.perf_counter() - started) * 1000
+            local["all"] += 1
             if now >= measure_from:
                 local["requests"] += 1
                 local["statuses"][code] = local["statuses"].get(code, 0) + 1
@@ -106,11 +150,14 @@ def main() -> int:
                 else:
                     local["latency"].append(elapsed)
                     local[kind].append(elapsed)
+                    if kind in CART_KINDS:
+                        local["cart"].append(elapsed)
         with lock:
-            for key in ("latency", "list", "detail"):
+            for key in ("latency", *KINDS):
                 results[key].extend(local[key])
             results["errors"] += local["errors"]
             results["requests"] += local["requests"]
+            results["all"] += local["all"]
             for code, n in local["statuses"].items():
                 results["statuses"][str(code)] = results["statuses"].get(str(code), 0) + n
 
@@ -129,7 +176,8 @@ def main() -> int:
         "label": args.label, "base_url": args.base_url, "vus": args.vus, "steady_seconds": args.duration,
         "requests": results["requests"], "rps": round(results["requests"] / args.duration, 1),
         "error_rate": round(results["errors"] / max(1, results["requests"]), 4), "statuses": results["statuses"],
-        "latency_ms": stats(results["latency"]), "list_ms": stats(results["list"]), "detail_ms": stats(results["detail"]),
+        "requests_including_ramp": results["all"], "mix": args.mix, "latency_ms": stats(results["latency"]),
+        **{f"{k}_ms": stats(results[k]) for k in KINDS if results[k] or k in ("list", "detail")},
     }
     print("LOADTEST_SUMMARY " + json.dumps(summary), flush=True)
     return 0

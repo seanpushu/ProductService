@@ -229,15 +229,152 @@ class CartStore:
             raise CartUnavailable(type(exc).__name__) from exc
 
 
-_store: CartStore | None = None
+class PostgresCartStore:
+    """The same cart kept in PostgreSQL rows: the design the Redis Hash replaced (SDE-02 baseline).
+
+    One row per cart line in ``cart_items`` (primary key owner + line).  Every operation that
+    reads before it writes takes a per-owner advisory transaction lock, so concurrent requests
+    for one cart are serialised exactly like the Lua scripts serialise them in Redis; expiry is an
+    ``expires_at`` column that every request slides forward and every read filters on.  Selected
+    with ``CART_BACKEND=postgres``; production runs the Redis store.
+    """
+
+    def __init__(self, session_factory, *, ttl_seconds: int = DEFAULT_TTL_SECONDS, max_lines: int = DEFAULT_MAX_LINES,
+                 max_quantity: int = DEFAULT_MAX_QUANTITY) -> None:
+        self._sessions = session_factory
+        self.ttl_seconds = ttl_seconds
+        self.max_lines = max_lines
+        self.max_quantity = max_quantity
+
+    @classmethod
+    def from_env(cls) -> "PostgresCartStore":
+        from app.db import SessionLocal
+
+        return cls(
+            SessionLocal,
+            ttl_seconds=int(os.getenv("CART_TTL_SECONDS", "") or DEFAULT_TTL_SECONDS),
+            max_lines=int(os.getenv("CART_MAX_LINES", "") or DEFAULT_MAX_LINES),
+            max_quantity=int(os.getenv("CART_MAX_QUANTITY", "") or DEFAULT_MAX_QUANTITY),
+        )
+
+    def _run(self, fn):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        try:
+            with self._sessions() as session, session.begin():
+                return fn(session)
+        except SQLAlchemyError as exc:
+            raise CartUnavailable(type(exc).__name__) from exc
+
+    @staticmethod
+    def _lock(session, owner: str) -> None:
+        from sqlalchemy import text
+
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:owner, 0))"), {"owner": owner})
+
+    def _slide(self, session, owner: str) -> None:
+        from sqlalchemy import text
+
+        session.execute(
+            text("UPDATE cart_items SET expires_at = now() + make_interval(secs => :ttl) WHERE owner = :owner"),
+            {"owner": owner, "ttl": self.ttl_seconds},
+        )
+
+    def add(self, owner: str, line: Line, quantity: int) -> AddResult:
+        from sqlalchemy import text
+
+        def op(session):
+            self._lock(session, owner)
+            session.execute(text("DELETE FROM cart_items WHERE owner = :owner AND expires_at <= now()"), {"owner": owner})
+            current = session.execute(
+                text("SELECT quantity FROM cart_items WHERE owner = :owner AND line_id = :line"), {"owner": owner, "line": line.line_id}
+            ).scalar()
+            if current is None:
+                lines = session.execute(text("SELECT count(*) FROM cart_items WHERE owner = :owner"), {"owner": owner}).scalar_one()
+                if lines >= self.max_lines:
+                    return AddResult(CART_FULL, 0)
+                current = 0
+            new = int(current) + quantity
+            if new > self.max_quantity:
+                return AddResult(QUANTITY_LIMIT, int(current))
+            session.execute(
+                text(
+                    "INSERT INTO cart_items (owner, line_id, quantity, updated_at, expires_at) "
+                    "VALUES (:owner, :line, :qty, now(), now() + make_interval(secs => :ttl)) "
+                    "ON CONFLICT (owner, line_id) DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = now()"
+                ),
+                {"owner": owner, "line": line.line_id, "qty": new, "ttl": self.ttl_seconds},
+            )
+            self._slide(session, owner)
+            return AddResult(OK, new)
+
+        return self._run(op)
+
+    def set_quantity(self, owner: str, line: Line, quantity: int) -> bool:
+        from sqlalchemy import text
+
+        def op(session):
+            self._lock(session, owner)
+            updated = session.execute(
+                text(
+                    "UPDATE cart_items SET quantity = :qty, updated_at = now() "
+                    "WHERE owner = :owner AND line_id = :line AND expires_at > now()"
+                ),
+                {"owner": owner, "line": line.line_id, "qty": quantity},
+            ).rowcount
+            if updated:
+                self._slide(session, owner)
+            return bool(updated)
+
+        return self._run(op)
+
+    def remove(self, owner: str, line: Line) -> bool:
+        from sqlalchemy import text
+
+        def op(session):
+            self._lock(session, owner)
+            removed = session.execute(
+                text("DELETE FROM cart_items WHERE owner = :owner AND line_id = :line AND expires_at > now()"),
+                {"owner": owner, "line": line.line_id},
+            ).rowcount
+            self._slide(session, owner)
+            return bool(removed)
+
+        return self._run(op)
+
+    def read(self, owner: str) -> Snapshot:
+        from sqlalchemy import text
+
+        def op(session):
+            rows = session.execute(
+                text("SELECT line_id, quantity FROM cart_items WHERE owner = :owner AND expires_at > now()"), {"owner": owner}
+            ).all()
+            if not rows:
+                return Snapshot(lines={}, ttl_seconds=0)
+            self._slide(session, owner)
+            return Snapshot(lines={r[0]: int(r[1]) for r in rows}, ttl_seconds=self.ttl_seconds)
+
+        return self._run(op)
+
+    def clear(self, owner: str) -> None:
+        from sqlalchemy import text
+
+        self._run(lambda session: session.execute(text("DELETE FROM cart_items WHERE owner = :owner"), {"owner": owner}))
+
+
+_store: CartStore | PostgresCartStore | None = None
 _store_lock = threading.Lock()
 
 
-def get_cart_store() -> CartStore:
-    """FastAPI dependency: one store (one connection pool) per process."""
+def get_cart_store() -> CartStore | PostgresCartStore:
+    """FastAPI dependency: one store (one connection pool) per process.
+
+    ``CART_BACKEND=redis`` (default, production) or ``postgres`` (the baseline used to measure SDE-02).
+    """
     global _store
     if _store is None:
         with _store_lock:
             if _store is None:
-                _store = CartStore.from_env()
+                backend = os.getenv("CART_BACKEND", "redis").strip().lower()
+                _store = PostgresCartStore.from_env() if backend == "postgres" else CartStore.from_env()
     return _store

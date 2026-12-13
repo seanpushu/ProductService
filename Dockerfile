@@ -10,6 +10,7 @@ COPY app ./app
 COPY scripts/simulate_checkouts.py ./scripts/simulate_checkouts.py
 # Load-test catalog seeding (run as a one-off task; refuses databases not ending in _loadtest).
 COPY scripts/loadtest_seed.py ./scripts/loadtest_seed.py
+COPY scripts/loadtest_app.py scripts/loadtest_dbstats.py ./scripts/
 COPY loadtest/loadgen.py ./loadtest/loadgen.py
 
 # Commit SHA exposed by GET /version. The version number itself lives only in app/config.py.

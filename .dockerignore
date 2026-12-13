@@ -9,5 +9,7 @@ seed/
 scripts/
 !scripts/simulate_checkouts.py
 !scripts/loadtest_seed.py
+!scripts/loadtest_app.py
+!scripts/loadtest_dbstats.py
 aws/
 *.md
