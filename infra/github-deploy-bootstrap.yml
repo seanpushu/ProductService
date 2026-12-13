@@ -124,6 +124,57 @@ Resources:
                 Effect: Allow
                 Action: [acm:DescribeCertificate, acm:ListCertificates]
                 Resource: '*'
+              # Session 16: alarms and the dashboard of the app stack (names start with the stack name).
+              - Sid: Monitoring
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:TagResource
+                  - cloudwatch:UntagResource
+                  - cloudwatch:PutDashboard
+                  - cloudwatch:GetDashboard
+                  - cloudwatch:DeleteDashboards
+                Resource:
+                  - !Sub 'arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-*'
+                  - !Sub 'arn:aws:cloudwatch::${AWS::AccountId}:dashboard/${AppStackName}-*'
+              - Sid: MonitoringRead
+                Effect: Allow
+                Action: [cloudwatch:DescribeAlarms, cloudwatch:ListDashboards, cloudwatch:ListTagsForResource]
+                Resource: '*'
+              # Session 16: the order queues and their dead-letter queues.
+              - Sid: Queues
+                Effect: Allow
+                Action:
+                  - sqs:CreateQueue
+                  - sqs:DeleteQueue
+                  - sqs:GetQueueAttributes
+                  - sqs:SetQueueAttributes
+                  - sqs:GetQueueUrl
+                  - sqs:TagQueue
+                  - sqs:UntagQueue
+                  - sqs:ListQueueTags
+                Resource: !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${AppStackName}-*'
+              - Sid: QueuesRead
+                Effect: Allow
+                Action: sqs:ListQueues
+                Resource: '*'
+              # Session 16: the generated Stripe webhook signing secret (simulated payments).
+              - Sid: WebhookSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:UpdateSecret
+                  - secretsmanager:PutSecretValue
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AppStackName}/*'
+              - Sid: RandomPassword
+                Effect: Allow
+                Action: secretsmanager:GetRandomPassword
+                Resource: '*'
 
   # Assumed by GitHub Actions through OIDC, only from pushes/dispatches on main
   # of the one repository. It can push images and drive the one app stack.
