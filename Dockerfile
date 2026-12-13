@@ -6,6 +6,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+# Operational scripts (seeding, simulated checkout workflows) run as one-off tasks from this image.
+COPY scripts ./scripts
 
 # Commit SHA exposed by GET /version. The version number itself lives only in app/config.py.
 ARG GIT_SHA=local

@@ -1,0 +1,136 @@
+{
+  "generated_at": "2026-12-13T10:13:16+00:00",
+  "label": "LOCAL SIMULATION - real FastAPI app and PostgreSQL; simulated Stripe, print provider and e-mail; Amazon SQS API (http://127.0.0.1:5001)",
+  "python": "3.13.18",
+  "seed": 11,
+  "fault_rates": {
+    "webhook_duplicate": 0.05,
+    "webhook_lost": 0.01,
+    "webhook_500": 0.02,
+    "reorder": 0.3,
+    "double_click": 0.03,
+    "queue_duplicate": 0.05,
+    "publisher_crash": 0.01,
+    "pod_transient": 0.15,
+    "pod_ambiguous": 0.03,
+    "pod_permanent": 0.005,
+    "worker_crash": 0.02,
+    "email_fail": 0.03
+  },
+  "timeline_seconds": {
+    "arrival_window": 90,
+    "pay_delay": [
+      1,
+      10
+    ],
+    "async_delay": [
+      20,
+      60
+    ],
+    "expire_after": 120,
+    "network": [
+      0.05,
+      0.5
+    ],
+    "dup_delay": [
+      1,
+      20
+    ],
+    "retry_500_delay": [
+      5,
+      20
+    ],
+    "reorder_delay": [
+      1,
+      5
+    ],
+    "reconcile_every": 15,
+    "pending_after": 60,
+    "paid_after": 30,
+    "visibility": 8,
+    "backoff": [
+      0.2,
+      0.4,
+      0.8
+    ],
+    "settle": 60,
+    "max_drain": 600,
+    "tick": 0.25
+  },
+  "results": {
+    "hardened": {
+      "mode": "hardened",
+      "queues": "Amazon SQS API (http://127.0.0.1:5001)",
+      "database": "PostgreSQL (DATABASE_URL, name ends in _sim/_test)",
+      "clock": "real time, compressed timeline",
+      "checkouts": 80,
+      "paid_orders": 76,
+      "processable_paid_orders": 76,
+      "processed_successfully": 76,
+      "workflows_with_correct_outcome_pct": 100.0,
+      "success_rate_of_paid_pct": 100.0,
+      "success_rate_of_processable_pct": 100.0,
+      "first_pass_without_any_recovery_pct": 71.05,
+      "permanently_rejected_paid_orders": 0,
+      "parked_in_dlq_orders": 0,
+      "dlq_messages_payment": 0,
+      "dlq_messages_notification": 0,
+      "lost_paid_orders": 0,
+      "duplicate_print_orders": 0,
+      "orders_printed_more_than_once": 0,
+      "duplicate_emails": 0,
+      "payments_not_recorded": 0,
+      "unpaid_orders_fulfilled": 0,
+      "terminal_state_mismatches": 0,
+      "paid_to_provider_seconds": {
+        "p50": 0.03,
+        "p95": 0.31,
+        "p99": 0.84,
+        "max": 1.42
+      },
+      "recovered": {
+        "payments_recovered_by_reconcile": 0,
+        "paid_after_webhook_500_retry": 4,
+        "orders_needing_provider_retry": 16,
+        "orders_redelivered_by_queue": 2,
+        "reconcile": {
+          "paid": 0,
+          "expired": 0,
+          "requeued": 0,
+          "needs_attention_at_end": 0
+        }
+      },
+      "duplicates_absorbed": {
+        "webhook_duplicate_event": 4,
+        "webhook_already_handled": 0,
+        "double_click_same_order": 0,
+        "fulfill_duplicate": 2,
+        "provider_deduplicated": 1,
+        "notify_duplicate": 7
+      },
+      "faults_injected": {
+        "webhook_lost": 0,
+        "webhook_duplicate": 4,
+        "webhook_500_injected": 4,
+        "queue_duplicate_injected": 7,
+        "email_failure": 1,
+        "publisher_crash_after_send": 1,
+        "queue_duplicate_delivered": 0,
+        "provider_transient": 19,
+        "provider_timeout_after_accept": 1,
+        "provider_permanent_orders": 0
+      },
+      "webhook_outcomes": {
+        "paid": 76,
+        "http_500": 4,
+        "awaiting_async_payment": 6,
+        "duplicate_event": 4,
+        "payment_failed": 2,
+        "expired": 2
+      },
+      "settled": true,
+      "virtual_seconds": 216.5,
+      "wall_seconds": 216.3
+    }
+  }
+}

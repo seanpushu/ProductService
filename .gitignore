@@ -5,3 +5,4 @@ __pycache__/
 .env
 aws/*.local.json
 aws/outputs.json
+dump.rdb

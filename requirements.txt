@@ -5,3 +5,5 @@ psycopg[binary]==3.2.3
 redis==5.2.1
 PyJWT[crypto]==2.15.1
 cryptography==50.0.2
+# SQS client for the order workers (Session 16)
+boto3==1.35.99
