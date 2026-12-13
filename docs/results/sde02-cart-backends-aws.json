@@ -1,0 +1,14 @@
+{"measured_at": "2026-12-13T23:3xZ", "environment": "AWS us-east-1: one Fargate task (2 vCPU) with two API containers from image 97568db (scripts/loadtest_app.py, Cognito replaced by X-Loadtest-User) + load generator on localhost; RDS PostgreSQL 18.3 db.t3.micro (products_loadtest, 50,000 products, list indexes on); ElastiCache Valkey (TLS, DB index 2)",
+ "variants": {"postgres": "CART_BACKEND=postgres (cart_items rows, per-owner advisory lock, sliding expires_at), product cache off", "redis": "CART_BACKEND=redis (Hash per cart, Lua atomic updates, TTL), Redis product cache on"},
+ "workload": "50 shoppers, closed loop, 15 s ramp + 90 s measured, 35% list / 25% detail / 15% add to cart / 15% view cart / 10% change quantity; two rounds, alternating",
+ "runs": [
+  {"label": "pg-1", "rps": 268.6, "requests_including_ramp": 27865, "cart_p50_ms": 251.5, "cart_p95_ms": 429.82, "add_p95_ms": 490.18, "get_p95_ms": 272.38, "update_p95_ms": 365.63, "db_statements": 186123, "db_transactions": 92134, "errors": 0},
+  {"label": "redis-1", "rps": 455.9, "requests_including_ramp": 48022, "cart_p50_ms": 148.02, "cart_p95_ms": 231.7, "add_p95_ms": 256.61, "get_p95_ms": 200.93, "update_p95_ms": 205.55, "db_statements": 64863, "db_transactions": 38604, "errors": 0},
+  {"label": "pg-2", "rps": 271.9, "requests_including_ramp": 28147, "cart_p50_ms": 252.56, "cart_p95_ms": 410.77, "add_p95_ms": 457.31, "get_p95_ms": 266.33, "update_p95_ms": 359.47, "db_statements": 187992, "db_transactions": 93092, "errors": 0},
+  {"label": "redis-2", "rps": 464.3, "requests_including_ramp": 48893, "cart_p50_ms": 146.86, "cart_p95_ms": 218.96, "add_p95_ms": 238.92, "get_p95_ms": 191.46, "update_p95_ms": 197.37, "db_statements": 65798, "db_transactions": 39227, "errors": 0}],
+ "db_statements_per_request": {"postgres": 6.68, "redis": 1.35, "reduction_pct": 79.8},
+ "db_transactions_per_request": {"postgres": 3.31, "redis": 0.80, "reduction_pct": 75.7},
+ "cart_p95_ms": {"postgres": 420.3, "redis": 225.3, "reduction_pct": 46.4},
+ "cart_p50_ms": {"postgres": 252.0, "redis": 147.4, "reduction_pct": 41.5},
+ "throughput_rps": {"postgres": 270.3, "redis": 460.1},
+ "source_of_db_counts": "pg_stat_statements (calls in products_loadtest) and pg_stat_database (commits + rollbacks), snapshotted before and after each run; divided by every request the run sent, ramp included"}
