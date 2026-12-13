@@ -1,6 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Product Service application stack: ALB (HTTPS) + ECS Fargate service + DNS.
+  Product Service application stack: ALB (HTTPS) + ECS Fargate service + DNS, plus
+  (OrdersEnabled=true) the Session 16 order pipeline: SQS queues with dead-letter
+  queues, the orders worker service, alarms and a CloudWatch dashboard.
   Reuses existing VPC, subnets, ECS cluster, RDS, ECR, log group and the
   database secret; those are passed in as parameters and are NOT managed here.
 
@@ -46,7 +48,22 @@ Parameters:
     Type: Number
     Default: 1
     MinValue: 0
-    MaxValue: 2
+    MaxValue: 4
+  # Load tests (Session 16): size of one API task and uvicorn worker processes per task.
+  ApiCpu:
+    Type: String
+    Default: '256'
+    AllowedValues: ['256', '512', '1024']
+  ApiMemory:
+    Type: String
+    Default: '512'
+    AllowedValues: ['512', '1024', '2048']
+  WebConcurrency:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 4
+    Description: uvicorn worker processes per task (WEB_CONCURRENCY)
   # Session 14: Redis (ElastiCache Valkey, stack redis-cache). Empty values = no cache.
   RedisUrl:
     Type: String
@@ -76,9 +93,54 @@ Parameters:
     Default: 604800
     MinValue: 60
     Description: A cart untouched for this long expires (7 days); every cart request refreshes it
+  # Session 16: checkout, Stripe webhook and the SQS fulfillment pipeline.
+  OrdersEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create the SQS queues + DLQs, the orders worker service, the webhook secret and alarms
+  WorkerDesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 2
+  StripeSecretKeyArn:
+    Type: String
+    Default: ''
+    Description: Secrets Manager secret holding a Stripe TEST secret key. Empty = simulated payments
+  StripeWebhookSecretArn:
+    Type: String
+    Default: ''
+    Description: Secret holding Stripe's webhook signing secret. Empty = this stack generates one
+  SimulatedCheckoutBaseUrl:
+    Type: String
+    Default: ''
+    Description: Where the simulated checkout page lives (frontend origin); used only without Stripe
+  PodTransientFailureRate:
+    Type: String
+    Default: '0'
+    Description: Mock print provider fault injection (0-1), for resilience tests only
+  PodAmbiguousTimeoutRate:
+    Type: String
+    Default: '0'
+  PodPermanentFailureRate:
+    Type: String
+    Default: '0'
+  RdsInstanceId:
+    Type: String
+    Default: ''
+    Description: RDS instance identifier, used by the dashboard only
+  AlarmTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional SNS topic for alarm notifications
 
 Conditions:
   HasRedisSecurityGroup: !Not [!Equals [!Ref RedisSecurityGroupId, '']]
+  OrdersOn: !Equals [!Ref OrdersEnabled, 'true']
+  HasStripeKey: !And [!Condition OrdersOn, !Not [!Equals [!Ref StripeSecretKeyArn, '']]]
+  GenerateWebhookSecret: !And [!Condition OrdersOn, !Equals [!Ref StripeWebhookSecretArn, '']]
+  HasAlarmTopic: !Not [!Equals [!Ref AlarmTopicArn, '']]
 
 Resources:
   AlbSecurityGroup:
@@ -187,8 +249,22 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - {Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DatabaseUrlSecretArn}
+        - !If
+          - OrdersOn
+          - PolicyName: read-payment-secrets
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    # Trailing * also covers the random suffix Secrets Manager adds to ARNs.
+                    - !If [GenerateWebhookSecret, !Ref WebhookSecret, !Sub '${StripeWebhookSecretArn}*']
+                    - !If [HasStripeKey, !Ref StripeSecretKeyArn, !Ref AWS::NoValue]
+          - !Ref AWS::NoValue
 
-  # Used by the application code. It calls no AWS APIs, so it has no policies.
+  # Used by the API code. It calls no AWS APIs (orders reach SQS through the outbox
+  # publisher in the worker service), so it has no policies.
   TaskRole:
     Type: AWS::IAM::Role
     Properties:
@@ -204,8 +280,8 @@ Resources:
       NetworkMode: awsvpc
       RequiresCompatibilities: [FARGATE]
       RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
-      Cpu: '256'
-      Memory: '512'
+      Cpu: !Ref ApiCpu
+      Memory: !Ref ApiMemory
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       TaskRoleArn: !GetAtt TaskRole.Arn
       ContainerDefinitions:
@@ -223,8 +299,17 @@ Resources:
             - {Name: CART_TTL_SECONDS, Value: !Ref CartTtlSeconds}
             # Design ownership is checked through DesignService's public API on the same domain.
             - {Name: DESIGN_API_BASE_URL, Value: !Sub 'https://${DomainName}'}
+            - {Name: WEB_CONCURRENCY, Value: !Ref WebConcurrency}
+            - {Name: ORDERS_ENABLED, Value: !Ref OrdersEnabled}
+            - {Name: SIMULATED_CHECKOUT_BASE_URL, Value: !Ref SimulatedCheckoutBaseUrl}
           Secrets:
             - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
+            - !If
+              - OrdersOn
+              - Name: STRIPE_WEBHOOK_SECRET
+                ValueFrom: !If [GenerateWebhookSecret, !Ref WebhookSecret, !Ref StripeWebhookSecretArn]
+              - !Ref AWS::NoValue
+            - !If [HasStripeKey, {Name: STRIPE_SECRET_KEY, ValueFrom: !Ref StripeSecretKeyArn}, !Ref AWS::NoValue]
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -256,6 +341,340 @@ Resources:
       LoadBalancers:
         - {ContainerName: productservice, ContainerPort: 8080, TargetGroupArn: !Ref TargetGroup}
 
+  # ---------------------------------------------------------------------------------------
+  # Session 16: order pipeline.  checkout -> webhook -> outbox -> SQS -> workers.
+  # ---------------------------------------------------------------------------------------
+  WebhookSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: GenerateWebhookSecret
+    Properties:
+      Name: !Sub '${AWS::StackName}/stripe-webhook-secret'
+      Description: >-
+        Signing secret for POST /stripe/webhook while payments are simulated. Replace it with
+        Stripe's (StripeWebhookSecretArn) when a Stripe test account is connected.
+      GenerateSecretString: {PasswordLength: 48, ExcludePunctuation: true}
+
+  PaymentSuccessDlq:
+    Type: AWS::SQS::Queue
+    Condition: OrdersOn
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-payment-success-dlq'
+      MessageRetentionPeriod: 1209600   # 14 days for a human to look
+      SqsManagedSseEnabled: true
+
+  PaymentSuccessQueue:
+    Type: AWS::SQS::Queue
+    Condition: OrdersOn
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-payment-success'
+      VisibilityTimeout: 60             # > worst case of one fulfillment attempt (3 retries, 7 s backoff)
+      ReceiveMessageWaitTimeSeconds: 20 # long polling
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt PaymentSuccessDlq.Arn, maxReceiveCount: 3}
+
+  NotificationDlq:
+    Type: AWS::SQS::Queue
+    Condition: OrdersOn
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-notification-dlq'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  NotificationQueue:
+    Type: AWS::SQS::Queue
+    Condition: OrdersOn
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-notification'
+      VisibilityTimeout: 60
+      ReceiveMessageWaitTimeSeconds: 20
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt NotificationDlq.Arn, maxReceiveCount: 3}
+
+  # Workers: send to and consume from the two queues; nothing else.
+  WorkerTaskRole:
+    Type: AWS::IAM::Role
+    Condition: OrdersOn
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: order-queues
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [sqs:SendMessage, sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility, sqs:GetQueueAttributes]
+                Resource: [!GetAtt PaymentSuccessQueue.Arn, !GetAtt NotificationQueue.Arn]
+
+  # One task, three processes (same image as the API, different command).  Each is
+  # essential: if one dies, ECS replaces the task.  Unprocessed messages stay in SQS.
+  WorkerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: OrdersOn
+    Properties:
+      Family: productservice-orders-worker
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt WorkerTaskRole.Arn
+      ContainerDefinitions:
+        - Name: publisher
+          Image: !Ref ImageUri
+          Essential: true
+          Command: [python, -m, app.orders.worker, publisher]
+          Environment:
+            - {Name: GIT_SHA, Value: !Ref GitSha}
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: PAYMENT_SUCCESS_QUEUE_URL, Value: !Ref PaymentSuccessQueue}
+            - {Name: NOTIFICATION_QUEUE_URL, Value: !Ref NotificationQueue}
+            - {Name: POD_MODE, Value: mock}
+            - {Name: POD_TRANSIENT_FAILURE_RATE, Value: !Ref PodTransientFailureRate}
+            - {Name: POD_AMBIGUOUS_TIMEOUT_RATE, Value: !Ref PodAmbiguousTimeoutRate}
+            - {Name: POD_PERMANENT_FAILURE_RATE, Value: !Ref PodPermanentFailureRate}
+            - {Name: EMAIL_BACKEND, Value: log}
+          Secrets:
+            - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
+            - !If [HasStripeKey, {Name: STRIPE_SECRET_KEY, ValueFrom: !Ref StripeSecretKeyArn}, !Ref AWS::NoValue]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+        - Name: fulfillment
+          Image: !Ref ImageUri
+          Essential: true
+          Command: [python, -m, app.orders.worker, fulfillment]
+          Environment:
+            - {Name: GIT_SHA, Value: !Ref GitSha}
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: PAYMENT_SUCCESS_QUEUE_URL, Value: !Ref PaymentSuccessQueue}
+            - {Name: NOTIFICATION_QUEUE_URL, Value: !Ref NotificationQueue}
+            - {Name: POD_MODE, Value: mock}
+            - {Name: POD_TRANSIENT_FAILURE_RATE, Value: !Ref PodTransientFailureRate}
+            - {Name: POD_AMBIGUOUS_TIMEOUT_RATE, Value: !Ref PodAmbiguousTimeoutRate}
+            - {Name: POD_PERMANENT_FAILURE_RATE, Value: !Ref PodPermanentFailureRate}
+            - {Name: EMAIL_BACKEND, Value: log}
+          Secrets:
+            - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+        - Name: notification
+          Image: !Ref ImageUri
+          Essential: true
+          Command: [python, -m, app.orders.worker, notification]
+          Environment:
+            - {Name: GIT_SHA, Value: !Ref GitSha}
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: PAYMENT_SUCCESS_QUEUE_URL, Value: !Ref PaymentSuccessQueue}
+            - {Name: NOTIFICATION_QUEUE_URL, Value: !Ref NotificationQueue}
+            - {Name: POD_MODE, Value: mock}
+            - {Name: POD_TRANSIENT_FAILURE_RATE, Value: !Ref PodTransientFailureRate}
+            - {Name: POD_AMBIGUOUS_TIMEOUT_RATE, Value: !Ref PodAmbiguousTimeoutRate}
+            - {Name: POD_PERMANENT_FAILURE_RATE, Value: !Ref PodPermanentFailureRate}
+            - {Name: EMAIL_BACKEND, Value: log}
+          Secrets:
+            - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseUrlSecretArn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+  WorkerService:
+    Type: AWS::ECS::Service
+    Condition: OrdersOn
+    DependsOn: [RdsIngressFromTasks]
+    Properties:
+      ServiceName: productservice-orders-worker
+      Cluster: !Ref ClusterName
+      TaskDefinition: !Ref WorkerTaskDefinition
+      DesiredCount: !Ref WorkerDesiredCount
+      LaunchType: FARGATE
+      EnableExecuteCommand: false
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref TaskSecurityGroup]
+
+  PaymentDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: OrdersOn
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-payment-success-dlq-not-empty'
+      AlarmDescription: A paid order failed 3 times on its way to the print provider. A human has to look.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt PaymentSuccessDlq.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  NotificationDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: OrdersOn
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-notification-dlq-not-empty'
+      AlarmDescription: An order e-mail failed 3 times.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt NotificationDlq.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  PaymentBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: OrdersOn
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-payment-success-backlog'
+      AlarmDescription: The oldest paid order has waited more than 5 minutes - workers down or too slow.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt PaymentSuccessQueue.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  NeedsAttentionAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: OrdersOn
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-orders-need-attention'
+      AlarmDescription: Reconcile gave up re-sending a paid order (provider keeps rejecting it).
+      Namespace: Govalley/Orders
+      MetricName: NeedsAttention
+      Dimensions: [{Name: Role, Value: reconcile}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  ApiLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-api-p95-latency'
+      AlarmDescription: p95 target response time above 1 s for 5 minutes.
+      Namespace: AWS/ApplicationELB
+      MetricName: TargetResponseTime
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+      ExtendedStatistic: p95
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 1
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-api-5xx'
+      AlarmDescription: More than 10 target 5xx responses in 5 minutes.
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref AWS::NoValue]
+
+  # API latency, database, asynchronous processing - on one page for load tests.
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-overview'
+      DashboardBody: !Sub |
+        {"widgets": [
+          {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6, "properties": {
+            "title": "API latency - ALB target response time (s)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+            "metrics": [
+              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p50", "label": "p50"}],
+              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p95", "label": "p95"}],
+              ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "p99", "label": "p99"}]]}},
+          {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6, "properties": {
+            "title": "Throughput and errors (per minute)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+            "metrics": [
+              ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "requests"}],
+              ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "target 5xx"}],
+              ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"label": "ALB 5xx"}]]}},
+          {"type": "metric", "x": 0, "y": 6, "width": 8, "height": 6, "properties": {
+            "title": "API tasks - CPU and memory (%)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+            "metrics": [
+              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Maximum", "label": "CPU max"}],
+              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "CPU avg"}],
+              ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "memory avg"}]]}},
+          {"type": "metric", "x": 8, "y": 6, "width": 8, "height": 6, "properties": {
+            "title": "Database - RDS", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Average",
+            "metrics": [
+              ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "CPU %"}],
+              ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "connections", "yAxis": "right"}],
+              ["AWS/RDS", "ReadLatency", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "read latency (s)", "yAxis": "right"}],
+              ["AWS/RDS", "WriteLatency", "DBInstanceIdentifier", "${RdsInstanceId}", {"label": "write latency (s)", "yAxis": "right"}]]}},
+          {"type": "metric", "x": 16, "y": 6, "width": 8, "height": 6, "properties": {
+            "title": "Healthy API targets", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Minimum",
+            "metrics": [
+              ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${TargetGroup.TargetGroupFullName}", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}"]]}},
+          {"type": "metric", "x": 0, "y": 12, "width": 8, "height": 6, "properties": {
+            "title": "Order queues - backlog and age", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Maximum",
+            "metrics": [
+              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment-success visible"}],
+              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification", {"label": "notification visible"}],
+              ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${AWS::StackName}-payment-success", {"label": "oldest payment (s)", "yAxis": "right"}]]}},
+          {"type": "metric", "x": 8, "y": 12, "width": 8, "height": 6, "properties": {
+            "title": "Order queues - sent / processed / dead-lettered", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+            "metrics": [
+              ["AWS/SQS", "NumberOfMessagesSent", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment sent"}],
+              ["AWS/SQS", "NumberOfMessagesDeleted", "QueueName", "${AWS::StackName}-payment-success", {"label": "payment processed"}],
+              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-payment-success-dlq", {"stat": "Maximum", "label": "payment DLQ"}],
+              ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AWS::StackName}-notification-dlq", {"stat": "Maximum", "label": "notification DLQ"}]]}},
+          {"type": "metric", "x": 16, "y": 12, "width": 8, "height": 6, "properties": {
+            "title": "Workers - outcomes (EMF) and CPU", "region": "${AWS::Region}", "view": "timeSeries", "period": 60, "stat": "Sum",
+            "metrics": [
+              ["Govalley/Orders", "Outcome_sent", "Role", "fulfillment", {"label": "sent to provider"}],
+              ["Govalley/Orders", "Outcome_duplicate", "Role", "fulfillment", {"label": "duplicates absorbed"}],
+              ["Govalley/Orders", "Outcome_failed", "Role", "fulfillment", {"label": "failed (will retry)"}],
+              ["Govalley/Orders", "Outcome_sent", "Role", "notification", {"label": "e-mails"}],
+              ["AWS/ECS", "CPUUtilization", "ClusterName", "${ClusterName}", "ServiceName", "productservice-orders-worker", {"stat": "Maximum", "label": "worker CPU %", "yAxis": "right"}]]}}
+        ]}
+
   DnsRecord:
     Type: AWS::Route53::RecordSet
     Properties:
@@ -278,3 +697,17 @@ Outputs:
   AlbSecurityGroupId: {Value: !Ref AlbSecurityGroup}
   # Session 14: lets other tooling find this service's task security group.
   TaskSecurityGroupId: {Value: !Ref TaskSecurityGroup}
+  # Session 16
+  DashboardName: {Value: !Ref Dashboard}
+  PaymentSuccessQueueUrl:
+    Condition: OrdersOn
+    Value: !Ref PaymentSuccessQueue
+  NotificationQueueUrl:
+    Condition: OrdersOn
+    Value: !Ref NotificationQueue
+  PaymentSuccessDlqUrl:
+    Condition: OrdersOn
+    Value: !Ref PaymentSuccessDlq
+  WebhookSecretArn:
+    Condition: OrdersOn
+    Value: !If [GenerateWebhookSecret, !Ref WebhookSecret, !Ref StripeWebhookSecretArn]

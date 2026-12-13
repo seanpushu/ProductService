@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import models  # noqa: F401  (registers the Product model on Base)
+from app.orders import models as order_models  # noqa: F401  (registers order tables on Base)
 from app.auth import KeysUnavailable, TokenInvalid
 from app.cache import ProductCache, get_cache
 from app.cart.router import CartError
@@ -14,6 +15,8 @@ from app.cart.router import router as cart_router
 from app.cart.store import CartUnavailable
 from app.config import APP_VERSION, CORS_ALLOW_ORIGINS, GIT_SHA
 from app.db import Base, engine
+from app.orders.router import router as orders_router
+from app.orders.service import OrderError
 from app.routers import products
 
 
@@ -28,7 +31,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Product Service",
     version=APP_VERSION,
-    description="Product catalog API for the AI Product project (02 Product Service).",
+    description="Product catalog, Redis cart, checkout and orders for the AI Product project.",
     lifespan=lifespan,
 )
 
@@ -39,13 +42,14 @@ app.add_middleware(
     allow_origins=CORS_ALLOW_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "Idempotency-Key"],
     expose_headers=["X-Cache", "Retry-After"],
     max_age=600,
 )
 
 app.include_router(products.router)
 app.include_router(cart_router)
+app.include_router(orders_router)
 
 
 def _error(status_code: int, code: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -54,6 +58,11 @@ def _error(status_code: int, code: str, message: str, headers: dict[str, str] | 
 
 @app.exception_handler(CartError)
 async def cart_error_handler(_: Request, exc: CartError) -> JSONResponse:
+    return _error(exc.status_code, exc.code, exc.message, exc.headers)
+
+
+@app.exception_handler(OrderError)
+async def order_error_handler(_: Request, exc: OrderError) -> JSONResponse:
     return _error(exc.status_code, exc.code, exc.message, exc.headers)
 
 

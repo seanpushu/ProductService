@@ -7,5 +7,6 @@ __pycache__/
 tests/
 seed/
 scripts/
+!scripts/simulate_checkouts.py
 aws/
 *.md

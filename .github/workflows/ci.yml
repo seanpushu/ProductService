@@ -62,6 +62,16 @@ jobs:
         run: |
           python -m pytest tests/test_cart_api.py tests/test_cart_concurrency.py -q -rs -s | tee cart.txt
           if grep -q "skipped" cart.txt; then echo "Redis cart tests skipped"; exit 1; fi
+      - name: Fail if order concurrency tests (PostgreSQL) were skipped
+        run: |
+          python -m pytest tests/test_orders_postgres.py -q -rs | tee orders.txt
+          if grep -q "skipped" orders.txt; then echo "Order concurrency tests skipped"; exit 1; fi
+      - name: Simulated checkout workflows (small run, must end correctly)
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/products_test
+        run: |
+          python scripts/simulate_checkouts.py --orders 300 --seed 1 --json sim.json
+          python -c "import json,sys; r=json.load(open('sim.json'))['results']['hardened']; print(r['workflows_with_correct_outcome_pct'], r['duplicate_print_orders'], r['lost_paid_orders']); sys.exit(0 if r['workflows_with_correct_outcome_pct'] == 100.0 and r['duplicate_print_orders'] == 0 and r['lost_paid_orders'] == 0 else 1)"
 
   docker:
     name: Docker build + smoke test
@@ -90,6 +100,11 @@ jobs:
           grep -i '^x-cache: MISS' h1.txt && grep -i '^x-cache: HIT' h2.txt
           # The cart needs a signed-in user: no token -> 401, never a 500.
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/cart)" = "401"
+          # Orders: checkout needs a token; the webhook without a configured secret refuses (503).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/checkout)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' http://localhost:8080/stripe/webhook)" = "503"
+          # The worker image entry point exists (prints usage and exits 2 without a role).
+          docker run --rm productservice:ci python -m app.orders.worker || test $? -eq 2
       - if: failure()
         run: docker logs api || true
 

@@ -6,6 +6,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+# Simulated checkout workflows run as a one-off ECS task from this image (docs/ORDERS.md).
+COPY scripts/simulate_checkouts.py ./scripts/simulate_checkouts.py
 
 # Commit SHA exposed by GET /version. The version number itself lives only in app/config.py.
 ARG GIT_SHA=local

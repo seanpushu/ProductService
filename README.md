@@ -15,10 +15,16 @@ Step-by-step explanation in Chinese: [PRODUCT_SERVICE_GUIDE.md](PRODUCT_SERVICE_
 | GET | `/products/{id}` | Get one product (404 if unknown) |
 | PUT | `/products/{id}` | Update any subset of fields; `status: "ACTIVE"` re-lists a product |
 | DELETE | `/products/{id}` | Take a product off the shelf (soft delete, status -> INACTIVE, 204) |
+| POST | `/checkout` | Cart → PENDING order + payment session; needs `Idempotency-Key` (Session 16) |
+| GET | `/orders`, `/orders/{id}` | The signed-in user's orders (someone else's → 404) |
+| POST | `/stripe/webhook` | Stripe-signed payment events → PAID / EXPIRED / PAYMENT_FAILED |
 | GET | `/health` | Health check used by the load balancer (process only, no DB check) |
 | GET | `/version` | Running version and git commit SHA |
 
-Interactive docs: `/docs`.
+Interactive docs: `/docs`. The cart endpoints (`/cart…`, Session 15) need a Cognito access token.
+
+Orders, payments and the SQS fulfillment pipeline (workers, retries, DLQs, reconcile, the
+simulated checkout workflows and their results): [docs/ORDERS.md](docs/ORDERS.md).
 
 ## Run locally
 

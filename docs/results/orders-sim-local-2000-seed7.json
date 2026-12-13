@@ -1,0 +1,281 @@
+{
+  "generated_at": "2026-12-13T10:12:11+00:00",
+  "label": "LOCAL SIMULATION - real FastAPI app and PostgreSQL; simulated Stripe, print provider and e-mail; MemoryQueue (SQS Standard semantics, in-process)",
+  "python": "3.13.18",
+  "seed": 7,
+  "fault_rates": {
+    "webhook_duplicate": 0.05,
+    "webhook_lost": 0.01,
+    "webhook_500": 0.02,
+    "reorder": 0.3,
+    "double_click": 0.03,
+    "queue_duplicate": 0.05,
+    "publisher_crash": 0.01,
+    "pod_transient": 0.15,
+    "pod_ambiguous": 0.03,
+    "pod_permanent": 0.005,
+    "worker_crash": 0.02,
+    "email_fail": 0.03
+  },
+  "timeline_seconds": {
+    "arrival_window": 1800,
+    "pay_delay": [
+      20,
+      300
+    ],
+    "async_delay": [
+      600,
+      3600
+    ],
+    "expire_after": 3600,
+    "network": [
+      0.2,
+      3.0
+    ],
+    "dup_delay": [
+      5,
+      600
+    ],
+    "retry_500_delay": [
+      60,
+      900
+    ],
+    "reorder_delay": [
+      1,
+      120
+    ],
+    "reconcile_every": 300,
+    "pending_after": 1800,
+    "paid_after": 600,
+    "visibility": 30,
+    "backoff": [
+      1.0,
+      2.0,
+      4.0
+    ],
+    "settle": 2700,
+    "max_drain": 10800,
+    "tick": 1.0
+  },
+  "results": {
+    "hardened": {
+      "mode": "hardened",
+      "queues": "MemoryQueue (SQS Standard semantics, in-process)",
+      "database": "PostgreSQL (DATABASE_URL, name ends in _sim/_test)",
+      "clock": "virtual time (realistic timeline)",
+      "checkouts": 2000,
+      "paid_orders": 1831,
+      "processable_paid_orders": 1826,
+      "processed_successfully": 1826,
+      "workflows_with_correct_outcome_pct": 100.0,
+      "success_rate_of_paid_pct": 99.73,
+      "success_rate_of_processable_pct": 100.0,
+      "first_pass_without_any_recovery_pct": 72.89,
+      "permanently_rejected_paid_orders": 5,
+      "parked_in_dlq_orders": 5,
+      "dlq_messages_payment": 15,
+      "dlq_messages_notification": 0,
+      "lost_paid_orders": 0,
+      "duplicate_print_orders": 0,
+      "orders_printed_more_than_once": 0,
+      "duplicate_emails": 0,
+      "payments_not_recorded": 0,
+      "unpaid_orders_fulfilled": 0,
+      "terminal_state_mismatches": 0,
+      "paid_to_provider_seconds": {
+        "p50": 0.0,
+        "p95": 3.0,
+        "p99": 30.0,
+        "max": 60.0
+      },
+      "recovered": {
+        "payments_recovered_by_reconcile": 20,
+        "paid_after_webhook_500_retry": 29,
+        "orders_needing_provider_retry": 347,
+        "orders_redelivered_by_queue": 152,
+        "reconcile": {
+          "paid": 20,
+          "expired": 6,
+          "requeued": 10,
+          "needs_attention_at_end": 5
+        }
+      },
+      "duplicates_absorbed": {
+        "webhook_duplicate_event": 98,
+        "webhook_already_handled": 5,
+        "double_click_same_order": 64,
+        "fulfill_duplicate": 128,
+        "provider_deduplicated": 97,
+        "notify_duplicate": 97
+      },
+      "faults_injected": {
+        "webhook_lost": 23,
+        "webhook_duplicate": 98,
+        "webhook_500_injected": 38,
+        "publisher_crash_after_send": 23,
+        "worker_crash_after_accept": 30,
+        "email_failure": 54,
+        "queue_duplicate_delivered": 171,
+        "provider_transient": 366,
+        "provider_timeout_after_accept": 67,
+        "provider_permanent_orders": 5
+      },
+      "webhook_outcomes": {
+        "paid": 1811,
+        "http_500": 38,
+        "awaiting_async_payment": 109,
+        "duplicate_event": 98,
+        "payment_failed": 45,
+        "expired": 118,
+        "already_handled": 5
+      },
+      "settled": true,
+      "virtual_seconds": 8328.0,
+      "wall_seconds": 80.1
+    },
+    "at_most_once": {
+      "mode": "at_most_once",
+      "queues": "MemoryQueue (SQS Standard semantics, in-process)",
+      "database": "PostgreSQL (DATABASE_URL, name ends in _sim/_test)",
+      "clock": "virtual time (realistic timeline)",
+      "checkouts": 2000,
+      "paid_orders": 1831,
+      "processable_paid_orders": 1826,
+      "processed_successfully": 1429,
+      "workflows_with_correct_outcome_pct": 79.85,
+      "success_rate_of_paid_pct": 78.04,
+      "success_rate_of_processable_pct": 78.26,
+      "first_pass_without_any_recovery_pct": 70.97,
+      "permanently_rejected_paid_orders": 5,
+      "parked_in_dlq_orders": 0,
+      "dlq_messages_payment": 0,
+      "dlq_messages_notification": 0,
+      "lost_paid_orders": 397,
+      "duplicate_print_orders": 0,
+      "orders_printed_more_than_once": 0,
+      "duplicate_emails": 0,
+      "payments_not_recorded": 20,
+      "unpaid_orders_fulfilled": 0,
+      "terminal_state_mismatches": 1,
+      "paid_to_provider_seconds": {
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 1.0,
+        "max": 30.0
+      },
+      "recovered": {
+        "payments_recovered_by_reconcile": 0,
+        "paid_after_webhook_500_retry": 29,
+        "orders_needing_provider_retry": 0,
+        "orders_redelivered_by_queue": 118,
+        "reconcile": {}
+      },
+      "duplicates_absorbed": {
+        "webhook_duplicate_event": 98,
+        "webhook_already_handled": 0,
+        "double_click_same_order": 64,
+        "fulfill_duplicate": 108,
+        "provider_deduplicated": 4,
+        "notify_duplicate": 82
+      },
+      "faults_injected": {
+        "webhook_lost": 23,
+        "webhook_duplicate": 98,
+        "webhook_500_injected": 38,
+        "publisher_crash_after_send": 22,
+        "worker_crash_after_accept": 25,
+        "email_failure": 44,
+        "queue_duplicate_delivered": 160,
+        "provider_transient": 281,
+        "provider_timeout_after_accept": 47,
+        "provider_permanent_orders": 5
+      },
+      "webhook_outcomes": {
+        "paid": 1811,
+        "http_500": 38,
+        "awaiting_async_payment": 109,
+        "duplicate_event": 98,
+        "payment_failed": 45,
+        "expired": 123
+      },
+      "settled": true,
+      "virtual_seconds": 8328.0,
+      "wall_seconds": 73.8
+    },
+    "no_idempotency": {
+      "mode": "no_idempotency",
+      "queues": "MemoryQueue (SQS Standard semantics, in-process)",
+      "database": "PostgreSQL (DATABASE_URL, name ends in _sim/_test)",
+      "clock": "virtual time (realistic timeline)",
+      "checkouts": 2000,
+      "paid_orders": 1831,
+      "processable_paid_orders": 1826,
+      "processed_successfully": 1739,
+      "workflows_with_correct_outcome_pct": 95.65,
+      "success_rate_of_paid_pct": 94.98,
+      "success_rate_of_processable_pct": 95.24,
+      "first_pass_without_any_recovery_pct": 72.12,
+      "permanently_rejected_paid_orders": 5,
+      "parked_in_dlq_orders": 5,
+      "dlq_messages_payment": 15,
+      "dlq_messages_notification": 0,
+      "lost_paid_orders": 0,
+      "duplicate_print_orders": 90,
+      "orders_printed_more_than_once": 87,
+      "duplicate_emails": 97,
+      "payments_not_recorded": 0,
+      "unpaid_orders_fulfilled": 0,
+      "terminal_state_mismatches": 0,
+      "paid_to_provider_seconds": {
+        "p50": 0.0,
+        "p95": 3.0,
+        "p99": 30.0,
+        "max": 60.0
+      },
+      "recovered": {
+        "payments_recovered_by_reconcile": 20,
+        "paid_after_webhook_500_retry": 29,
+        "orders_needing_provider_retry": 346,
+        "orders_redelivered_by_queue": 159,
+        "reconcile": {
+          "paid": 20,
+          "expired": 6,
+          "requeued": 10,
+          "needs_attention_at_end": 5
+        }
+      },
+      "duplicates_absorbed": {
+        "webhook_duplicate_event": 98,
+        "webhook_already_handled": 5,
+        "double_click_same_order": 64,
+        "fulfill_duplicate": 131,
+        "provider_deduplicated": 0,
+        "notify_duplicate": 0
+      },
+      "faults_injected": {
+        "webhook_lost": 23,
+        "webhook_duplicate": 98,
+        "webhook_500_injected": 38,
+        "publisher_crash_after_send": 23,
+        "worker_crash_after_accept": 30,
+        "email_failure": 56,
+        "queue_duplicate_delivered": 172,
+        "provider_transient": 376,
+        "provider_timeout_after_accept": 60,
+        "provider_permanent_orders": 5
+      },
+      "webhook_outcomes": {
+        "paid": 1811,
+        "http_500": 38,
+        "awaiting_async_payment": 109,
+        "duplicate_event": 98,
+        "payment_failed": 45,
+        "expired": 118,
+        "already_handled": 5
+      },
+      "settled": true,
+      "virtual_seconds": 8328.0,
+      "wall_seconds": 71.2
+    }
+  }
+}
